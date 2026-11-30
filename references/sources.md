@@ -18,6 +18,14 @@ docs site uses client-side, which is what this skill indexes.
 | Package symbol map | `.../Packages/<pkg>@<major.minor>/xrefmap.yml` |
 | Package registry metadata | `https://packages.unity.com/<pkg>` |
 
+Since late 2026 the ScriptReference and Manual *pages* of the 6000.x lines (and
+`latest`) answer with a 301/302 to `https://docs.unity.com/en-us/engine/<line>/...`
+(`script-reference/unityengine/rigidbody/addforce`, `manual/<section>/.../<slug>`).
+The old URLs stay the stable way in: the redirect maps the slug, the new paths
+cannot be derived from it, and `docdata/` plus the package docs still live on
+`docs.unity3d.com`. Older lines (2022.3 and before) are not redirected. Pages that
+did not exist answer 404 on `docs.unity3d.com` directly, without a redirect.
+
 `<line>` is `major.minor` of the editor version: `6000.3.23f1` -> `6000.3`,
 `2022.3.62f2` -> `2022.3`. Verified published: 2020.3 through 6000.4. Dropping the
 version segment entirely (`docs.unity3d.com/ScriptReference/...`) serves the latest
@@ -86,7 +94,11 @@ The namespace prefix in the slug omits the root (`UnityEngine.AI.NavMeshAgent` i
 
 ## ScriptReference page markup
 
-Stable structure, parsed by `unity_docs.parse_api_page`:
+Two layouts are live at once, so `unity_docs.parse_api_page` and
+`parse_member_tables` dispatch on `indexer.is_new_doc_page` (the page carries
+`data-page-description="true"` / `data-code-block="true"`).
+
+### Classic layout (docs.unity3d.com, 2022.3 and older)
 
 - one `<div class="signature-CS sig-block">` per overload; splitting the body on it
   gives one segment per overload, each followed by its own subsections
@@ -102,6 +114,36 @@ Stable structure, parsed by `unity_docs.parse_api_page`:
   use `<td class="lbl">`. Both, or member listings come back empty
 - on a type page, every heading below `<h3>Inherited Members</h3>` repeats the
   section names (`Properties`, `Public Methods`, ...), so the body is split there
+
+### docs.unity.com layout (6000.x after the redirect)
+
+A Next.js/MUI page of ~1 MB, nearly all of it sidebar and Next.js payload.
+`indexer.slim_page` keeps the canonical link plus `<h1>` .. `<footer>` (scripts,
+SVGs and `data-sentry-*` attributes dropped), ~10-100 KB, before it goes into
+`page_cache`. It also slims rows cached raw by an older version on read, so no
+cache flush is needed.
+
+- the article is split on `<h2>`: `Definition` (Type / Namespace / Assembly) and
+  then one `<h2>` per overload, titled like a call: `AddForce(Vector3, ForceMode)`
+- the declaration is the first `<pre data-code-block="true">` before the first
+  `<h3>` of a segment. Each source line is a `<span class="MuiTypography-code">`
+  inside a skeleton span, so lines are joined with newlines, not tag-stripped
+- properties, fields and types have no overload `<h2>`: their declaration sits in
+  `Definition`; for a type, the description is the page description plus the
+  `<h2 id="remarks">` section
+- deprecation is a `MuiAlert` admonition ("Warning" + `<strong>Deprecated.</strong>
+  ...`) before the declaration, per overload
+- subsections are `<h3 id="parameters|returns|remarks|examples">`, suffixed `-1`,
+  `-2`, ... for the later overloads
+- parameters: `<h4>name</h4>`, then the type as inline code, then the description,
+  separated by `<hr/>`. Returns is a two-column table (type, description)
+- inline code is `<div data-inline-code="true"><pre><code>x</code></pre></div>`:
+  a block element inside a sentence, so it must be flattened before tag stripping
+  or the words vanish / the sentence breaks
+- type pages: `<h2>Properties|Methods|...</h2>` each with a plain `<table>` of
+  `<td>name</td><td>summary</td>`; `<h2 id="inheritance">` holds an
+  `Inherited Members` list (`<li>`, names only) and inherited operator tables
+- `<link rel="canonical">` is the docs.unity.com URL the tool prints
 
 ## Package docs
 
