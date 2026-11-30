@@ -45,6 +45,29 @@ python scripts\indexer.py build 6000.3   # optional: warm the index up front (~4
 Requirements: Python 3.9+ with stdlib `sqlite3` built with FTS5 (checked by the installer).
 No pip packages, no config.
 
+## Update
+
+The installed skill is a copy, so updating means pulling the repo and installing again.
+From your clone:
+
+```powershell
+git pull origin main
+.\install.ps1 -Force          # overwrite without asking
+# project-scoped install: pass the same target as before
+.\install.ps1 -Force -Target D:\game\.claude\skills\unity-docs
+```
+
+- No restart needed when only `scripts/` changed: they are loaded fresh on every call.
+  If `SKILL.md` changed, start a new Claude Code session so it picks up the new version.
+- Keep the cache (`~/.claude/cache/unity-docs`). The index and the cached pages stay
+  valid across updates unless the release notes say otherwise; a schema change rebuilds
+  the index automatically.
+- Check it worked:
+
+```powershell
+python "$HOME\.claude\skills\unity-docs\scripts\unity_docs.py" api Rigidbody.AddForce --line 6000.3
+```
+
 ## How it works
 
 Unity publishes the same search index its own docs site uses client-side. That is what this
