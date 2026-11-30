@@ -16,13 +16,13 @@ $ python scripts/unity_docs.py api Object.FindObjectOfType --line 6000.3
 docs 6000.3 | method, UnityEngine, class Object
 
 Object.FindObjectOfType
-https://docs.unity3d.com/6000.3/Documentation/ScriptReference/Object.FindObjectOfType.html
+https://docs.unity.com/en-us/engine/6000.3/script-reference/unityengine/object/findobjectoftype
 
 !! OBSOLETE  Object.FindObjectOfType has been deprecated. Use Object.FindFirstObjectByType
              instead or if finding any instance is acceptable the faster Object.FindAnyObjectByType.
 
 [1/4]
-  public static T FindObjectOfType();
+  public static T FindObjectOfType<T>() where T : Object
 ...
 ```
 
