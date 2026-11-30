@@ -580,14 +580,41 @@ def resolve_pkg_doc_version(pkg: str, version=None, line: str = "latest"):
 # detail page cache
 # --------------------------------------------------------------------------- #
 
+def is_new_doc_page(html) -> bool:
+    """A page in the docs.unity.com layout the old ScriptReference URLs redirect to."""
+    return bool(html) and ('data-page-description="true"' in html
+                           or 'data-code-block="true"' in html)
+
+
+def slim_page(html):
+    """Keep only the article of a docs.unity.com page.
+
+    The raw page is ~1 MB, almost all of it the sidebar tree and the Next.js
+    payload; the article is a few dozen KB. The canonical link is kept so the
+    query side can still print the page's real URL. Idempotent; pages in the
+    classic layout are returned unchanged.
+    """
+    if not is_new_doc_page(html):
+        return html
+    start = html.find("<h1")
+    if start < 0:
+        return html
+    end = html.find("<footer", start)
+    body = html[start:end] if end > 0 else html[start:]
+    body = re.sub(r"(?is)<(script|style|svg)\b.*?</\1>", "", body)
+    body = re.sub(r'\s(?:data-sentry-[\w-]+|style|aria-[\w-]+|tabindex)="[^"]*"', "", body)
+    canon = re.search(r'<link\b[^>]*rel="canonical"[^>]*>', html[:start])
+    return (canon.group(0) if canon else "") + body
+
+
 def fetch_page(conn: sqlite3.Connection, url: str, ttl: int = PAGE_TTL):
     row = conn.execute("SELECT fetched, html FROM page_cache WHERE url=?", (url,)).fetchone()
     if row and (time.time() - row["fetched"]) < ttl:
-        return row["html"]
+        return slim_page(row["html"])               # rows cached before slimming existed
     try:
-        html = http_text(url, timeout=60)
+        html = slim_page(http_text(url, timeout=60))
     except Exception:                               # noqa: BLE001
-        return row["html"] if row else None
+        return slim_page(row["html"]) if row else None
     try:
         with conn:
             conn.execute(

@@ -139,13 +139,17 @@ if (-not $Offline) {
 
     $r = Docs api Rigidbody.AddForce --line $Line
     Check "api Rigidbody.AddForce succeeds" ($r.Exit -eq 0) $r.Out
+    # docs.unity.com (6000.x) prints the declaration without defaults or `;`,
+    # the classic docs.unity3d.com layout (2022.3 and older) with both
     Check "declaration is verbatim" `
-        ($r.Out -clike "*public void AddForce(Vector3 force, ForceMode mode = ForceMode.Force);*") $r.Out
+        ($r.Out -clike "*public void AddForce(Vector3 force, ForceMode mode)*" -or
+         $r.Out -clike "*public void AddForce(Vector3 force, ForceMode mode = ForceMode.Force);*") $r.Out
     Check "both overloads are reported" ($r.Out -clike "*[2/2]*") $r.Out
     Check "parameter descriptions are parsed" `
         ($r.Out -clike "*Force vector in world coordinates.*") $r.Out
     Check "canonical url is printed" `
-        ($r.Out -clike "*/$Line/Documentation/ScriptReference/Rigidbody.AddForce.html*") $r.Out
+        ($r.Out -clike "*/$Line/script-reference/unityengine/rigidbody/addforce*" -or
+         $r.Out -clike "*/$Line/Documentation/ScriptReference/Rigidbody.AddForce.html*") $r.Out
     if ($coldCache) {
         # an explicit --line must not leave a 38 MB index behind: a cross-version
         # sweep would otherwise index every line it touched
@@ -156,7 +160,15 @@ if (-not $Offline) {
 
     $r = Docs api Vector3.normalized --line $Line
     Check "property resolves to its dash slug" `
-        ($r.Out -clike "*Vector3-normalized.html*") $r.Out
+        ($r.Out -clike "*/vector3/normalized*" -or $r.Out -clike "*Vector3-normalized.html*") $r.Out
+    Check "property declaration is parsed" ($r.Out -clike "*Vector3 normalized { get; }*") $r.Out
+
+    $r = Docs exists Rigidbody.AddForce --versions "$Line,latest"
+    Check "exists finds a method on the redirected docs.unity.com pages" `
+        ($r.Out -match "$([regex]::Escape($Line))\s+present" -and $r.Out -match "latest\s+present") $r.Out
+
+    $r = Docs members Rigidbody --line $Line --kind methods
+    Check "members parses the type page tables" ($r.Out -clike "*AddForce *Adds a force*") $r.Out
 
     $r = Docs api Object.FindObjectOfType --line $Line
     Check "obsolete member is flagged" ($r.Out -clike "*!! OBSOLETE*") $r.Out

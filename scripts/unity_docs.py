@@ -264,6 +264,8 @@ def _obsolete_text(raw: str) -> str:
 
 def parse_api_page(html: str) -> dict:
     """Declarations, parameters, returns, description, examples, obsolete state."""
+    if ix.is_new_doc_page(html):
+        return _parse_api_page_new(html)
     body = _body(html)
     segs = re.split(r'<div class="signature-CS sig-block">', body)
     group_obsolete = None
@@ -308,6 +310,8 @@ def parse_member_tables(html: str) -> list:
     Everything below the `Inherited Members` heading repeats the same section
     names, so those get an `Inherited ` prefix.
     """
+    if ix.is_new_doc_page(html):
+        return _parse_member_tables_new(html)
     own, _, inherited = _body(html).partition("<h3>Inherited Members</h3>")
     out = []
     for prefix, part in (("", own), ("Inherited ", inherited)):
@@ -318,6 +322,211 @@ def parse_member_tables(html: str) -> list:
     return out
 
 
+# --- docs.unity.com layout (6000.x lines since late 2026) ------------------- #
+#
+# docs.unity3d.com/<line>/Documentation/ScriptReference/<slug>.html now answers
+# with a redirect to docs.unity.com/en-us/engine/<line>/script-reference/...,
+# a Next.js/MUI page. Older lines (2022.3 and before) still serve the classic
+# layout above, so both parsers stay.
+#
+# One `<h2>` per overload, titled like a call (`AddForce(Vector3, ForceMode)`),
+# with the summary, an optional deprecation admonition and the declaration in
+# a `<pre data-code-block="true">` ahead of its `<h3>` subsections
+# (Parameters, Returns, Remarks, Examples). Properties, fields and types carry
+# their declaration in the `Definition` section instead.
+
+_CODE_BLOCK_RE = re.compile(r'<pre\b[^>]*data-code-block="true"[^>]*>(.*?)</pre>', re.S)
+_CODE_LINE_RE = re.compile(
+    r'<span\b[^>]*MuiTypography-code[^>]*>(.*?)</span>\s*</span>', re.S)
+_H2_NEW_RE = re.compile(r"<h2\b([^>]*)>(.*?)</h2>", re.S)
+_H3_NEW_RE = re.compile(r"<h3\b([^>]*)>(.*?)</h3>", re.S)
+_ALERT_RE = re.compile(r'<div\b[^>]*MuiAlert-root[^>]*>', re.S)
+_TR_NEW_RE = re.compile(
+    r"<tr\b[^>]*>\s*<td\b[^>]*>(.*?)</td>\s*<td\b[^>]*>(.*?)</td>\s*</tr>", re.S)
+_ID_RE = re.compile(r'\bid="([^"]*)"')
+
+
+_INLINE_CODE_RE = re.compile(
+    r'<div\b[^>]*data-inline-code="true"[^>]*>\s*<pre\b[^>]*>(.*?)</pre>\s*</div>', re.S)
+
+
+def _inline(frag: str) -> str:
+    """Inline code is wrapped in a block <div><pre> - flatten it back into the text."""
+    return _INLINE_CODE_RE.sub(lambda m: "<code>%s</code>" % m.group(1), frag)
+
+
+def _new_body(html: str) -> str:
+    start = html.find("<h1")
+    body = html[start:] if start >= 0 else html
+    end = body.find("<footer")
+    return body[:end] if end > 0 else body
+
+
+def _code_text(pre: str) -> str:
+    """A `data-code-block` <pre> -> source text, one line per rendered line."""
+    lines = _CODE_LINE_RE.findall(pre)
+    if lines:
+        text = "\n".join(htmllib.unescape(_TAG_RE.sub("", ln)) for ln in lines)
+    else:
+        text = text_of(re.sub(r"(?is)<button\b.*?</button>", "", pre))
+    return text.strip("\n").rstrip()
+
+
+def _split_headed(frag: str, rx) -> tuple:
+    """-> (text before the first heading, [(id, title, content), ...])."""
+    marks = list(rx.finditer(frag))
+    if not marks:
+        return frag, []
+    out = []
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(frag)
+        mid = _ID_RE.search(m.group(1))
+        out.append((mid.group(1) if mid else "", one_line(text_of(m.group(2))),
+                    frag[m.end():end]))
+    return frag[:marks[0].start()], out
+
+
+def _alerts(frag: str) -> tuple:
+    """-> (frag without admonitions, [admonition text, ...])."""
+    texts, keep, pos = [], [], 0
+    marks = list(_ALERT_RE.finditer(frag))
+    for i, m in enumerate(marks):
+        keep.append(frag[pos:m.start()])
+        stop = len(frag)
+        nxt = re.compile(r"<pre\b|<h[1-6]\b").search(frag, m.end())
+        if nxt:
+            stop = nxt.start()
+        if i + 1 < len(marks):
+            stop = min(stop, marks[i + 1].start())
+        texts.append(one_line(text_of(_inline(frag[m.start():stop]))))
+        pos = stop
+    keep.append(frag[pos:])
+    return "".join(keep), texts
+
+
+def _deprecation(texts: list):
+    for t in texts:
+        t = re.sub(r"(?i)^(?:warning|caution|important|note)\s*", "", t)
+        if re.search(r"(?i)deprecat|obsolete", t):
+            return re.sub(r"(?i)^(?:deprecated|obsolete)\b[:\s.-]*", "", t).strip() or t
+    return None
+
+
+def _sub_key(sid: str, title: str) -> str:
+    return re.sub(r"-\d+$", "", sid) if sid else title.lower()
+
+
+def _new_params(frag: str) -> list:
+    rows = []
+    for chunk in re.split(r"<h4\b", frag)[1:]:
+        head_html, _, rest = chunk.partition("</h4>")
+        name = one_line(text_of(head_html.split(">", 1)[-1]))
+        rest = _INLINE_CODE_RE.sub(" ", rest, count=1)      # the parameter's type
+        desc = one_line(text_of(_inline(rest)))
+        if name:
+            rows.append((name, desc))
+    return rows
+
+
+def _new_returns(frag: str) -> str:
+    rows = _TR_NEW_RE.findall(frag)
+    if rows:
+        return "; ".join(
+            " - ".join(p for p in (one_line(text_of(_inline(a))),
+                                   one_line(text_of(_inline(b)))) if p)
+            for a, b in rows)
+    return one_line(text_of(_inline(frag)))
+
+
+def _prose(frag: str) -> str:
+    """Readable text of a section, code blocks dropped (reported via --example)."""
+    return text_of(re.sub(r"(?is)<pre\b.*?</pre>", " ", _inline(frag)))
+
+
+def _parse_api_page_new(html: str) -> dict:
+    body = _new_body(html)
+    intro, sections = _split_headed(body, _H2_NEW_RE)
+    md = re.search(r'data-page-description="true"[^>]*>(.*?)</div>', intro, re.S)
+    page_desc = one_line(text_of(md.group(1))) if md else ""
+    _, intro_alerts = _alerts(intro)
+    group_obsolete = _deprecation(intro_alerts)
+    page_remarks = next((_prose(c) for sid, _, c in sections if sid == "remarks"), "")
+
+    overloads = []
+    for sid, title, content in sections:
+        is_def = sid == "definition"
+        if not is_def and not re.search(r"[(\[]", title):
+            continue                          # Remarks, Properties, Inheritance...
+        lead, subs = _split_headed(content, _H3_NEW_RE)
+        lead, alerts = _alerts(lead)
+        blocks = _CODE_BLOCK_RE.findall(lead)
+        if not blocks:
+            continue                          # a method page's Definition: no decl
+        decl = one_line(_code_text(blocks[0]))
+        sub = {}
+        for hid, htitle, hc in subs:
+            sub.setdefault(_sub_key(hid, htitle), []).append(hc)
+        summary = "" if is_def else _prose(re.sub(r"(?s)<ul\b.*?</ul>", " ", lead))
+        remarks = "\n".join(_prose(c) for c in sub.get("remarks", []))
+        if is_def:
+            summary = page_desc
+            remarks = remarks or page_remarks
+        desc = "\n".join(p for p in (summary, remarks) if p.strip())
+        examples = [_code_text(b) for c in sub.get("examples", [])
+                    for b in _CODE_BLOCK_RE.findall(c)]
+        params = [p for c in sub.get("parameters", []) for p in _new_params(c)]
+        rets = " ".join(_new_returns(c) for c in sub.get("returns", [])).strip()
+        overloads.append({"declaration": decl, "obsolete": _deprecation(alerts),
+                          "parameters": params, "returns": rets,
+                          "description": desc, "examples": examples})
+
+    detail = next((o["obsolete"] for o in overloads if o["obsolete"]), None)
+    return {"obsolete": detail or group_obsolete, "overloads": overloads}
+
+
+def _parse_member_tables_new(html: str) -> list:
+    body = _new_body(html)
+    _, sections = _split_headed(body, _H2_NEW_RE)
+    out = []
+    for sid, title, content in sections:
+        if sid == "inheritance":
+            _, subs = _split_headed(content, _H3_NEW_RE)
+            for _, sub_title, sc in subs:
+                rows = [(one_line(text_of(_inline(a))), one_line(text_of(_inline(b))))
+                        for a, b in _TR_NEW_RE.findall(sc)]
+                if not rows:
+                    rows = [(one_line(text_of(li)), "") for li in
+                            re.findall(r"<li\b[^>]*>(.*?)</li>", sc, re.S)]
+                rows = [r for r in rows if r[0]]
+                if rows:
+                    label = sub_title if sub_title.lower().startswith("inherited") \
+                        else "Inherited " + sub_title
+                    out.append((label, rows))
+            continue
+        rows = [(one_line(text_of(_inline(a))), one_line(text_of(_inline(b))))
+                for a, b in _TR_NEW_RE.findall(content)]
+        rows = [r for r in rows if r[0]]
+        if rows and not re.search(r"[(\[]", title):
+            out.append((title, rows))
+    return out
+
+
+def page_url(html, fallback: str) -> str:
+    """The canonical URL a page names for itself (docs.unity.com after the move)."""
+    m = re.search(r'<link\b[^>]*rel="canonical"[^>]*href="([^"]+)"', html or "")
+    return m.group(1) if m else fallback
+
+
+def is_api_page(html) -> bool:
+    """A real ScriptReference detail page, in either the classic or the new layout."""
+    if not html:
+        return False
+    if "signature-CS sig-block" in html:
+        return True
+    return ix.is_new_doc_page(html) and (
+        'data-code-block="true"' in html or "<table" in html)
+
+
 def fetch_api_page(ctx: Ctx, slug: str):
     return ix.fetch_page(ctx.conn, ctx.sr_url(slug))
 
@@ -326,7 +535,7 @@ def probe_slug(ctx: Ctx, symbol: str):
     """Resolve a symbol to (slug, html) by trying its plausible slugs online."""
     for cand in slug_candidates(symbol):
         html = fetch_api_page(ctx, cand)
-        if html and "signature-CS sig-block" in html:
+        if is_api_page(html):
             return cand, html
     return None, None
 
@@ -676,7 +885,7 @@ def cmd_api(ctx: Ctx, args: list) -> int:
         return EXIT_NOTFOUND
 
     parsed = parse_api_page(html)
-    url = ctx.sr_url(slug)
+    url = page_url(html, ctx.sr_url(slug))
     title = row["title"] if row else symbol
     meta = []
     if row:
@@ -765,8 +974,9 @@ def cmd_members(ctx: Ctx, args: list) -> int:
     show_inherited = ctx.opts.get("inherited")
 
     name = row["title"] if row else symbol
+    url = page_url(html, ctx.sr_url(slug))
     if ctx.opts.get("format") == "json":
-        dump({"line": ctx.line, "type": name, "slug": slug, "url": ctx.sr_url(slug),
+        dump({"line": ctx.line, "type": name, "slug": slug, "url": url,
               "sections": [{"section": s, "members": [
                   {"name": n, "summary": d} for n, d in rows]} for s, rows in sections]})
         return EXIT_OK
@@ -778,7 +988,7 @@ def cmd_members(ctx: Ctx, args: list) -> int:
         if row["ns"]:
             meta.append(row["ns"])
     head(ctx, ", ".join(meta))
-    print(f"\n{name}   {ctx.sr_url(slug)}")
+    print(f"\n{name}   {url}")
 
     printed = 0
     for section, rows in sections:
@@ -1034,7 +1244,7 @@ def cmd_exists(ctx: Ctx, args: list) -> int:
         results.append({
             "line": line, "present": bool(slug), "slug": slug,
             "title": row["title"] if row else None, "obsolete": obsolete,
-            "url": sub.sr_url(slug) if slug else None,
+            "url": page_url(html, sub.sr_url(slug)) if slug else None,
         })
         sub.conn.close()
 
